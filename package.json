@@ -1,0 +1,9 @@
+{
+  "name": "brian-lloyd-site",
+  "private": true,
+  "type": "module",
+  "description": "Brian Lloyd NIL site — single-file front end + Netlify functions",
+  "dependencies": {
+    "@netlify/blobs": "^9.0.0"
+  }
+}

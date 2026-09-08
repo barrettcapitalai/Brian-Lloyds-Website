@@ -1,0 +1,150 @@
+import { getStore } from "@netlify/blobs";
+
+/**
+ * get-stats — single self-refreshing stats endpoint
+ * ---------------------------------------------------------------------------
+ * The website calls this. It serves cached stats and, when the cache is older
+ * than MAX_AGE (or empty), refreshes from the CollegeFootballData (CFBD) API,
+ * saves the result, and returns it. No scheduled job, no manual seeding — the
+ * first visit after deploy fills the cache.
+ *
+ * Requires CFBD_API_KEY in Netlify → Site settings → Environment variables.
+ * CFBD free tier = 1,000 calls/month TOTAL across all athlete sites. With a
+ * multi-athlete roster we refresh at most once per day (~2 calls each), which
+ * keeps every site well under the limit.
+ * ---------------------------------------------------------------------------
+ */
+
+const CFBD_BASE = "https://api.collegefootballdata.com";
+const TEAM = "Georgetown";
+const PLAYER = "Brian Lloyd";
+const STORE = "athlete-stats";
+const KEY = "brian-lloyd";
+const MAX_AGE_MS = 24 * 60 * 60 * 1000; // refresh at most once a day
+
+// Optional: set to his CFBD numeric playerId for exact matching. Find it via
+//   GET /player/search?searchTerm=Lloyd&team=Georgetown
+const PLAYER_ID = null;
+
+function currentSeason(d = new Date()) {
+  // CFB season spans Aug–Jan; Jan–Jul belongs to the prior year's season.
+  return d.getUTCMonth() >= 7 ? d.getUTCFullYear() : d.getUTCFullYear() - 1;
+}
+
+async function cfbd(path, params, key) {
+  const url = new URL(CFBD_BASE + path);
+  for (const [k, v] of Object.entries(params)) {
+    if (v != null) url.searchParams.set(k, v);
+  }
+  const res = await fetch(url, {
+    headers: { Authorization: `Bearer ${key}`, Accept: "application/json" },
+  });
+  if (!res.ok) throw new Error(`CFBD ${path} → ${res.status}: ${await res.text()}`);
+  return res.json();
+}
+
+function pick(rows, category, statType) {
+  const row = rows.find((x) => {
+    const cat = String(x.category ?? "").toLowerCase();
+    const type = String(x.statType ?? x.stat_type ?? "").toUpperCase();
+    return cat === category.toLowerCase() && type === statType.toUpperCase();
+  });
+  return row ? Number(row.stat) : null;
+}
+
+function val(g, camel, snake) {
+  return g[camel] ?? g[snake];
+}
+
+async function fetchFresh(key) {
+  const season = currentSeason();
+
+  const allStats = await cfbd("/stats/player/season", { year: season, team: TEAM }, key);
+  // One-time field check: console.log("sample row:", JSON.stringify(allStats[0]));
+  const rows = allStats.filter((s) =>
+    PLAYER_ID ? String(s.playerId) === String(PLAYER_ID) : s.player === PLAYER
+  );
+
+  // Defensive back stat set
+  const totTackles = pick(rows, "defensive", "TOT");
+  const soloTackles = pick(rows, "defensive", "SOLO");
+  const tfl = pick(rows, "defensive", "TFL");
+  const sacks = pick(rows, "defensive", "SACKS");
+  const pbu = pick(rows, "defensive", "PD");
+  const ints = pick(rows, "interceptions", "INT");
+
+  const fmt = (v) => (v == null ? "—" : String(v));
+  const line = [
+    { label: "TACKLES", value: fmt(totTackles) },
+    { label: "SOLO", value: fmt(soloTackles) },
+    { label: "TFL", value: fmt(tfl) },
+    { label: "SACKS", value: fmt(sacks) },
+    { label: "INT", value: fmt(ints) },
+    { label: "PBU", value: fmt(pbu) },
+  ];
+
+  const games = await cfbd("/games", { year: season, team: TEAM, seasonType: "both" }, key);
+  const completed = games
+    .filter((g) => val(g, "completed", "completed"))
+    .sort((a, b) => new Date(val(b, "startDate", "start_date")) - new Date(val(a, "startDate", "start_date")));
+
+  let lastGame = null;
+  if (completed.length) {
+    const g = completed[0];
+    const home = val(g, "homeTeam", "home_team") === TEAM;
+    const us = home ? val(g, "homePoints", "home_points") : val(g, "awayPoints", "away_points");
+    const them = home ? val(g, "awayPoints", "away_points") : val(g, "homePoints", "home_points");
+    const opp = home ? val(g, "awayTeam", "away_team") : val(g, "homeTeam", "home_team");
+    lastGame = {
+      result: us > them ? "W" : us < them ? "L" : "T",
+      score: `${TEAM} ${us} — ${opp} ${them}`,
+      date: new Date(val(g, "startDate", "start_date")).toLocaleDateString("en-US", {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+      }),
+    };
+  }
+
+  return { updatedAt: new Date().toISOString(), season, scope: `${season} season`, line, lastGame };
+}
+
+function json(body) {
+  return new Response(JSON.stringify(body), {
+    headers: {
+      "Content-Type": "application/json",
+      "Cache-Control": "public, max-age=300, s-maxage=300",
+      "Access-Control-Allow-Origin": "*",
+    },
+  });
+}
+
+export default async function handler() {
+  const store = getStore(STORE);
+
+  let cached = null;
+  try {
+    cached = await store.get(KEY, { type: "json" });
+  } catch {
+    /* cache empty */
+  }
+
+  const isFresh =
+    cached?.updatedAt && Date.now() - new Date(cached.updatedAt).getTime() < MAX_AGE_MS;
+  if (cached && isFresh) return json(cached);
+
+  const key = process.env.CFBD_API_KEY;
+  if (!key) {
+    return json(cached ?? { scope: "Stats unavailable", line: [], lastGame: null });
+  }
+
+  try {
+    const payload = await fetchFresh(key);
+    await store.setJSON(KEY, payload);
+    return json(payload);
+  } catch (err) {
+    console.error("Stats refresh failed:", err.message);
+    // Serve the last good copy if we have one; otherwise a graceful fallback.
+    return json(cached ?? { scope: "Stats updating…", line: [], lastGame: null });
+  }
+}
