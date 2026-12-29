@@ -40,9 +40,19 @@
 .eyebrow{font-family:var(--mono);font-size:.72rem;letter-spacing:.18em;text-transform:uppercase;color:var(--stone);}
 
 .btn{display:inline-flex;align-items:center;font-family:var(--mono);font-size:.72rem;letter-spacing:.12em;text-transform:uppercase;padding:.78em 1.3em;border:1px solid var(--ink);transition:.18s ease;white-space:nowrap;}
-.btn--solid{background:var(--ink);color:var(--paper);}
-.btn--solid:hover{background:var(--accent);border-color:var(--accent);}
-.btn--ghost:hover{background:var(--ink);color:var(--paper);}
+/* Beat .nil-root a { color: inherit } so solid labels stay paper-on-ink. */
+.btn--solid,
+.nil-root a.btn--solid,
+.nil-root a.btn--solid:hover,
+.nil-root a.btn--solid:focus,
+.nil-root a.btn--solid:focus-visible{background:var(--ink);color:var(--paper);}
+.btn--solid:hover,
+.nil-root a.btn--solid:hover,
+.nil-root a.btn--solid:focus-visible{background:var(--accent);border-color:var(--accent);color:var(--paper);}
+.btn--ghost:hover,
+.nil-root a.btn--ghost:hover,
+.nil-root a.btn--ghost:focus,
+.nil-root a.btn--ghost:focus-visible{background:var(--ink);color:var(--paper);}
 .btn--lg{font-size:.8rem;padding:1.05em 1.8em;}
 
 .sect__title{font-family:var(--serif);font-weight:600;font-size:clamp(1.9rem,4vw,3rem);letter-spacing:-.01em;line-height:1;}
@@ -105,6 +115,8 @@
 .feed__meta{font-family:var(--mono);font-size:.66rem;color:#8C8678;}
 .feed__list{list-style:none;margin-top:1.2rem;display:flex;flex-direction:column;}
 .feed__list li{display:flex;gap:.8rem;padding:.85rem 0;border-top:1px solid rgba(255,255,255,.12);font-size:.88rem;color:#D8D3C7;}
+.feed__empty{display:block;border-top:1px solid rgba(255,255,255,.18);padding-top:1rem;font-family:var(--serif);font-size:1.15rem;line-height:1.3;color:#D8D3C7;}
+.feed__empty span{display:block;margin-top:.45rem;font-family:var(--mono);font-size:.66rem;letter-spacing:.06em;color:#8C8678;}
 @media (max-width:760px){.live__grid{grid-template-columns:1fr;}}
 
 /* OFF THE FIELD */
@@ -128,7 +140,11 @@
 .interests__note{font-size:.88rem;color:var(--ink-soft);}
 @media (max-width:760px){.off__cols{grid-template-columns:1fr;}}
 
-/* SHOP */
+/* SHOP
+   Hidden until real products exist. To show the shop again, set
+   data-shop="on" on .nil-root below. Placeholder cards stay in the HTML. */
+.nil-root[data-shop="off"] #shop,
+.nil-root[data-shop="off"] a[href="#shop"]{display:none;}
 .shop{max-width:1320px;margin:0 auto;padding:clamp(3rem,6vw,5rem) clamp(1.2rem,5vw,4rem);}
 .shop__head{max-width:60ch;margin-bottom:2.6rem;}
 .shop__lede{margin-top:1rem;color:var(--ink-soft);font-size:1.02rem;line-height:1.55;}
@@ -188,7 +204,7 @@
 </head>
 <body>
 
-<div class="nil-root">
+<div class="nil-root" data-shop="off">
 
   <header class="nav">
     <a class="mark" href="#top">
@@ -376,12 +392,21 @@
     }).catch(function(){ document.getElementById("statLabel").textContent = "Stats unavailable"; });
   }
 
-  var news = [], newsIdx = 0;
+  var news = [], newsIdx = 0, newsTimer = null;
+  function showNewsEmpty(){
+    var leadEl = document.getElementById("feedLead");
+    leadEl.removeAttribute("href");
+    leadEl.removeAttribute("target");
+    leadEl.innerHTML = '<span class="feed__empty">No recent stories about Brian Lloyd.<span>Check back later for updates.</span></span>';
+    document.getElementById("feedList").innerHTML = "";
+  }
   function renderNews(){
-    if(!news.length) return;
+    if(!news.length){ showNewsEmpty(); return; }
     var lead = news[newsIdx];
     var leadEl = document.getElementById("feedLead");
     leadEl.href = lead.url || "#";
+    leadEl.target = "_blank";
+    leadEl.rel = "noopener noreferrer";
     leadEl.innerHTML = '<span class="feed__tag">'+esc(lead.tag||"News")+'</span><span class="feed__title">'+esc(lead.title)+'</span><span class="feed__meta">'+esc(lead.source||"")+' · '+esc(lead.date||"")+'</span>';
     var rest = news.filter(function(_,i){return i!==newsIdx;}).slice(0,3);
     document.getElementById("feedList").innerHTML = rest.map(function(n){
@@ -392,8 +417,9 @@
     fetch(NEWS_URL).then(function(r){return r.json();}).then(function(items){
       news = items || [];
       renderNews();
-      if(news.length > 1){ setInterval(function(){ newsIdx = (newsIdx+1) % news.length; renderNews(); }, 5000); }
-    }).catch(function(){});
+      if(newsTimer){ clearInterval(newsTimer); newsTimer = null; }
+      if(news.length > 1){ newsTimer = setInterval(function(){ newsIdx = (newsIdx+1) % news.length; renderNews(); }, 5000); }
+    }).catch(function(){ showNewsEmpty(); });
   }
 
   var reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
